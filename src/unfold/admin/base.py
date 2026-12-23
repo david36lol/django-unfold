@@ -18,6 +18,7 @@ from django.contrib.contenttypes.admin import (
 from django.db.models import Model
 from django.forms import Media
 from django.http import HttpRequest, HttpResponse
+from django.template.response import TemplateResponse
 from django.urls import URLPattern, path
 from django.utils.safestring import SafeString, mark_safe
 from django.utils.translation import gettext_lazy as _
@@ -91,10 +92,12 @@ class ModelAdmin(
         if hasattr(self, "nested_formset_media"):
             media += self.nested_formset_media
 
-        if not hasattr(self, "request"):
-            return media
+        return media
 
-        for filter in self.get_list_filter(self.request):
+    def _get_list_filter_media(self, request: HttpRequest) -> Media:
+        media = Media()
+
+        for filter in self.get_list_filter(request):
             if (
                 isinstance(filter, tuple | list)
                 and hasattr(filter[1], "form_class")
@@ -110,8 +113,6 @@ class ModelAdmin(
     def changelist_view(
         self, request: HttpRequest, extra_context: dict[str, Any] | None = None
     ) -> HttpResponse:
-        self.request = request
-
         if request.GET.get(ERROR_FLAG) == "1":
             messages.warning(request, _("Invalid filter has been entered."))
 
@@ -120,7 +121,17 @@ class ModelAdmin(
             list_editable.append(self.ordering_field)
             self.list_editable = list_editable  # ty: ignore[invalid-attribute-access]
 
-        return super().changelist_view(request, extra_context)
+        response = super().changelist_view(request, extra_context)
+
+        if (
+            isinstance(response, TemplateResponse)
+            and response.context_data is not None
+            and "cl" in response.context_data
+            and "media" in response.context_data
+        ):
+            response.context_data["media"] += self._get_list_filter_media(request)
+
+        return response
 
     @xframe_options_sameorigin
     def changeform_view(

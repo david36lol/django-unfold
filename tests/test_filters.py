@@ -2,6 +2,7 @@ from datetime import timedelta
 from http import HTTPStatus
 
 import pytest
+from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.urls import reverse_lazy
 from django.utils.timezone import now
@@ -9,6 +10,7 @@ from example.models import (
     ApprovalChoices,
     Category,
     ColorChoices,
+    FilterUser,
     Label,
     PriorityChoices,
     Project,
@@ -1037,3 +1039,72 @@ def test_filters_autocomplete_select_multiple_filter(
 
     for user in not_expected:
         assert not response.context_data["cl"].queryset.filter(username=user).exists()
+
+
+@pytest.mark.django_db
+def test_filter_media_does_not_leak_to_delete_view(admin_client, user_factory):
+    user = user_factory.create(username="delete_media_check@example.com")
+
+    changelist_response = admin_client.get(
+        reverse_lazy("admin:example_filteruser_changelist")
+    )
+    assert changelist_response.status_code == HTTPStatus.OK
+    changelist_html = changelist_response.content.decode()
+    assert "admin/js/calendar.js" in changelist_html
+    assert "admin/js/admin/DateTimeShortcuts.js" in changelist_html
+
+    delete_response = admin_client.get(
+        reverse_lazy("admin:example_filteruser_delete", args=[user.pk])
+    )
+    assert delete_response.status_code == HTTPStatus.OK
+    delete_html = delete_response.content.decode()
+    assert "admin/js/calendar.js" not in delete_html
+    assert "admin/js/admin/DateTimeShortcuts.js" not in delete_html
+
+
+@pytest.mark.django_db
+def test_filter_media_does_not_leak_to_delete_selected_confirmation(
+    admin_client, user_factory
+):
+    user = user_factory.create(username="delete_selected_media@example.com")
+
+    admin_client.get(reverse_lazy("admin:example_filteruser_changelist"))
+
+    response = admin_client.post(
+        reverse_lazy("admin:example_filteruser_changelist"),
+        data={
+            "action": "delete_selected",
+            "_selected_action": [str(user.pk)],
+        },
+    )
+    assert response.status_code == HTTPStatus.OK
+    content = response.content.decode()
+    assert "admin/js/calendar.js" not in content
+    assert "admin/js/admin/DateTimeShortcuts.js" not in content
+
+
+@pytest.mark.django_db
+def test_filter_media_uses_current_request(admin_client, monkeypatch):
+    model_admin = admin.site._registry[FilterUser]
+    monkeypatch.setattr(
+        model_admin,
+        "get_list_filter",
+        lambda request: (
+            [("date_joined", RangeDateFilter)]
+            if request.headers.get("X-With-Date-Filter") == "1"
+            else []
+        ),
+    )
+
+    with_filter = admin_client.get(
+        reverse_lazy("admin:example_filteruser_changelist"),
+        headers={"X-With-Date-Filter": "1"},
+    )
+    assert with_filter.status_code == HTTPStatus.OK
+    assert "admin/js/admin/DateTimeShortcuts.js" in with_filter.content.decode()
+
+    without_filter = admin_client.get(
+        reverse_lazy("admin:example_filteruser_changelist")
+    )
+    assert without_filter.status_code == HTTPStatus.OK
+    assert "admin/js/admin/DateTimeShortcuts.js" not in without_filter.content.decode()
